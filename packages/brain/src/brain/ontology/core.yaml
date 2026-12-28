@@ -1,0 +1,198 @@
+# Brain ontology: core (v0 draft, 2026-12-27)
+#
+# The fixed layer every business shares. Domain packs (packs/*.yaml) and
+# per-business extensions may only ADD types that extend one of these.
+# Generic code (history, timelines, search, commitments) is written against
+# core types only.
+#
+# Shape is REA-inspired: Parties exchange Offerings through Agreements,
+# settled by economic Events, backed by Commitments.
+#
+# Conventions
+#   money     -> integer minor units (cents) + ISO currency, never floats
+#   time      -> UTC timestamps; local meaning comes from workspace.time
+#   identity  -> fields used for entity resolution, strongest first
+#   abstract  -> never instantiated directly
+
+version: 0.1.0
+
+workspace:
+  time:
+    timezone: required          # IANA, from the system of record (Shopify shop, Clover merchant)
+    business_day_cutoff: "04:00" # local time a business day ends; restaurants that close at 2am need this
+  currency: required
+
+datatypes: [text, int, bool, money, timestamp, date, duration, url, email, phone, enum, ref]
+
+object_types:
+
+  # ---------- parties ----------
+  Party:
+    abstract: true
+    description: Someone the business deals with or that acts for it.
+    properties:
+      display_name: text
+
+  Person:
+    extends: Party
+    properties:
+      first_name: text
+      last_name: text
+      email: email
+      phone: phone
+      marketing_opt_in: bool
+    identity: [email, phone, "first_name+last_name+org"]
+
+  Organization:
+    extends: Party
+    description: A company. The business itself is the Organization with is_self=true.
+    properties:
+      is_self: bool
+      domain: url
+    identity: [domain, display_name]
+
+  # ---------- what is sold ----------
+  Offering:
+    description: Anything the business sells (product, variant, menu item, service).
+    properties:
+      name: text
+      sku: text
+      price: money
+      unit_cost: money          # often missing; the brain asks for it
+      active: bool
+    identity: [sku, name]
+
+  OfferingOption:
+    description: An add-on or choice applied to an Offering at sale time (size, oat milk, gift wrap).
+    properties:
+      name: text
+      price_delta: money
+
+  Category:
+    description: A grouping of Offerings the business itself uses.
+    properties:
+      name: text
+
+  # ---------- exchanges ----------
+  Agreement:
+    abstract: true
+    description: A deal to exchange things (order, check, deal, contract).
+    properties:
+      number: text
+      status: enum
+      opened_at: timestamp
+      closed_at: timestamp
+      subtotal: money
+      discount_total: money
+      tax_total: money
+      total: money
+
+  AgreementLine:
+    description: One line of an Agreement.
+    properties:
+      name: text                # name at time of sale; the Offering may be renamed later
+      quantity: int
+      unit_price: money
+      line_total: money
+      is_revenue: bool
+
+  # ---------- events (things that happened) ----------
+  Event:
+    abstract: true
+    properties:
+      occurred_at: timestamp
+
+  Payment:
+    extends: Event
+    description: Money received.
+    properties:
+      amount: money
+      tip_amount: money
+      tax_amount: money
+      method: text              # card, cash, gift card, ...
+      result: enum              # success, failed, voided
+
+  Refund:
+    extends: Event
+    properties:
+      amount: money
+      reason: text
+
+  Void:
+    extends: Event
+    description: Something removed before it was paid (voided line or check). Never silently subtracted.
+    properties:
+      amount: money
+      reason: text
+
+  Interaction:
+    extends: Event
+    description: A message, call, meeting or post involving the business.
+    properties:
+      channel: enum             # whatsapp, email, call, meeting, dm
+      summary: text
+      source_url: url
+
+  # ---------- forward-looking ----------
+  Commitment:
+    description: A promise of a future event ("send samples by Tuesday"). Extracted from chat and email.
+    properties:
+      text: text
+      due_at: timestamp
+      status: enum              # open, done, broken, cancelled
+
+  Task:
+    properties:
+      title: text
+      due_at: timestamp
+      status: enum
+
+  # ---------- places, stock, channels, documents ----------
+  Location:
+    properties:
+      name: text
+      address: text
+
+  StockLevel:
+    description: How much of an Offering is on hand at a Location, as of a time.
+    properties:
+      quantity: int
+      as_of: timestamp
+      low_threshold: int
+
+  Channel:
+    description: Where or how a sale happens (online store, POS, dine-in, takeout, delivery app, wholesale).
+    properties:
+      name: text
+      kind: enum
+
+  Document:
+    properties:
+      title: text
+      kind: text
+      url: url
+
+link_types:
+  # name: [from, to, cardinality, inverse]
+  works_for:       {from: Person,        to: Organization, card: many-to-many, inverse: employs}
+  party_to:        {from: Party,         to: Agreement,    card: many-to-many, inverse: has_party, props: {role: enum}}   # role: customer, staff, supplier
+  line_of:         {from: AgreementLine, to: Agreement,    card: many-to-one,  inverse: has_line}
+  line_offering:   {from: AgreementLine, to: Offering,     card: many-to-one,  inverse: sold_in}
+  option_applied:  {from: AgreementLine, to: OfferingOption, card: many-to-many, inverse: applied_to}
+  option_of:       {from: OfferingOption, to: Offering,    card: many-to-many, inverse: has_option}
+  in_category:     {from: Offering,      to: Category,     card: many-to-many, inverse: contains}
+  variant_of:      {from: Offering,      to: Offering,     card: many-to-one,  inverse: has_variant}
+  sold_via:        {from: Agreement,     to: Channel,      card: many-to-one,  inverse: channel_of}
+  at_location:     {from: [Agreement, StockLevel, Event], to: Location, card: many-to-one, inverse: location_of}
+  settles:         {from: Payment,       to: Agreement,    card: many-to-one,  inverse: settled_by}
+  reverses:        {from: [Refund, Void], to: [Payment, Agreement, AgreementLine], card: many-to-one, inverse: reversed_by}
+  handled_by:      {from: [Agreement, Event], to: Person,  card: many-to-one,  inverse: handled}
+  stock_of:        {from: StockLevel,    to: Offering,     card: many-to-one,  inverse: stocked_as}
+  supplies:        {from: Organization,  to: Offering,     card: many-to-many, inverse: supplied_by}
+  involves:        {from: Interaction,   to: Party,        card: many-to-many, inverse: involved_in}
+  owed_by:         {from: Commitment,    to: Party,        card: many-to-one,  inverse: owes}
+  owed_to:         {from: Commitment,    to: Party,        card: many-to-one,  inverse: is_owed}
+  about:           {from: [Interaction, Commitment, Task, Document], to: "*", card: many-to-many, inverse: mentioned_in}
+
+# Every edge also stores valid_from, valid_to, evidence and confidence (see brain tables).
+# New link types are proposals the owner approves; the LLM may not invent them.

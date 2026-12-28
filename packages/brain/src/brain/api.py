@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy.orm import Session, sessionmaker
 
-from brain import curator
+from brain import curator, team
 from brain.brief import build_brief
-from brain.providers import Embedder, LLMProvider
+from brain.providers import Embedder, LLMProvider, ProviderError
 from brain.retrieval import Retriever
 from brain.store import NewClaim, Store
 from brain.types import (
@@ -19,6 +22,8 @@ from brain.types import (
 )
 
 DEFAULT_STATUSES = ("accepted",)
+
+log = logging.getLogger("brain")
 
 
 class BrandBrain:
@@ -156,3 +161,117 @@ class BrandBrain:
             claim=NewClaim(text=text, section=p.section, kind="decision", confidence=1.0,
                            excerpt=reason, embedding=vec, authority="user"),
         )
+
+    # --- business (team chat) memory ---
+    def ensure_space(self, space_id: str, *, kind: str = "business",
+                     name: str | None = None) -> None:
+        self.store.ensure_space(space_id, kind=kind, name=name)
+
+    def begin_event(self, event_id: str, *, space_id: str, kind: str, command: str | None):
+        return self.store.begin_event(event_id, space_id=space_id, kind=kind, command=command)
+
+    def finish_event(self, event_id: str, status: int, response: dict | None) -> None:
+        self.store.finish_event(event_id, status, response)
+
+    def drop_event(self, event_id: str) -> None:
+        self.store.drop_event(event_id)
+
+    def record_chat(self, space_id: str, content: str, *, source_type: str, author: str,
+                    source_ref: str | None, occurred_at: datetime | None, meta: dict,
+                    processed: bool = False) -> str:
+        """Store a chat input as raw input. Plain messages stay unprocessed until the
+        background curator runs; commands and guests' messages are stored processed."""
+        if source_type not in team.CHAT_SOURCE_TYPES:
+            raise ValueError(f"source_type must be one of {team.CHAT_SOURCE_TYPES}")
+        raw_id, _ = self.store.add_chat_input(
+            space_id, source_type=source_type, source_ref=source_ref, content=content,
+            author=author, occurred_at=occurred_at, meta=meta, processed=processed,
+        )
+        return raw_id
+
+    def remember(self, space_id: str, text: str, *, kind: str, author: str,
+                 source_ref: str | None, occurred_at: datetime | None, meta: dict) -> Claim:
+        """Save a fact or decision exactly as written (no curator), with its chat source.
+        A retry with the same source_ref returns the claim saved the first time."""
+        if kind not in ("fact", "decision"):
+            raise ValueError("kind must be fact or decision")
+        text = text.strip()
+        if not text:
+            raise ValueError("text is empty")
+        source_type = "chat_decision" if kind == "decision" else "chat_remember"
+        raw_id, existed = self.store.add_chat_input(
+            space_id, source_type=source_type, source_ref=source_ref, content=text,
+            author=author, occurred_at=occurred_at, meta=meta, processed=False,
+        )
+        if existed and (claims := self.store.claims_for_raw(raw_id)):
+            return claims[0]
+        try:
+            [vec] = self.embedder.embed([text])
+        except ProviderError:
+            # Never lose what someone asked us to keep: save it unembedded.
+            # STUB: the tick should re-embed claims whose embedding is null.
+            log.warning("embedding failed; saving claim without embedding", exc_info=True)
+            vec = None
+        claims, _ = self.store.commit_claims(space_id, raw_id, [NewClaim(
+            text=text, section="decisions" if kind == "decision" else "notes", kind=kind,
+            confidence=1.0, excerpt=text[:500], embedding=vec, authority="user",
+        )])
+        return claims[0]
+
+    def answer(self, space_id: str, question: str, *, now: datetime | None = None,
+               recent_days: int = 14) -> str:
+        """Answer from this space's memory only: saved claims by relevance, plus recent chat."""
+        now = now or datetime.now(UTC)
+        try:
+            claims = self.search(space_id, question, k=12)
+        except ProviderError:
+            log.warning("search failed; falling back to newest claims", exc_info=True)
+            claims = self.store.claims(space_id)[-12:]
+        sources = self.store.raw_sources(
+            sorted({e.raw_input_id for c in claims for e in c.evidence}))
+        memory = team.memory_lines(claims, sources)
+        recent = self.store.chat_inputs(
+            space_id, since=now - timedelta(days=recent_days),
+            source_types=team.SUMMARY_SOURCE_TYPES, limit=200)
+        messages, _ = team.trim_to_budget(team.message_lines(recent), 12_000)
+        if not memory and not messages:
+            return team.NOTHING_KNOWN
+        result = self.llm.complete(team.ANSWER_SYSTEM,
+                                   team.answer_prompt(question, memory, messages),
+                                   max_tokens=600)
+        return result.text.strip() or team.NOTHING_KNOWN
+
+    def summarize(self, space_id: str, period_text: str = "", *,
+                  now: datetime | None = None) -> str:
+        now = now or datetime.now(UTC)
+        since, label = team.summary_window(period_text, now)
+        items = self.store.chat_inputs(space_id, since=since,
+                                       source_types=team.SUMMARY_SOURCE_TYPES, limit=1000)
+        if not items:
+            return f"Nothing was said in the team chat in {label}."
+        lines, dropped = team.trim_to_budget(team.message_lines(items), 24_000)
+        result = self.llm.complete(team.SUMMARY_SYSTEM, team.summary_prompt(label, lines),
+                                   max_tokens=900)
+        text = result.text.strip()
+        if dropped:
+            text += f"\n\n_(Covers the latest {len(lines)} of {len(items)} messages.)_"
+        return text
+
+    def add_person(self, space_id: str, *, person_key: str, phone: str | None,
+                   wa_user_id: str | None, name: str | None, role: str,
+                   at: datetime) -> None:
+        self.store.upsert_person(space_id, person_key=person_key, phone=phone,
+                                 wa_user_id=wa_user_id, name=name, role=role, at=at)
+
+    def remove_person(self, space_id: str, *, at: datetime, person_key: str | None = None,
+                      name: str | None = None) -> int:
+        return self.store.end_person(space_id, at=at, person_key=person_key, name=name)
+
+    def people(self, space_id: str, *, active_only: bool = True) -> list[dict]:
+        return self.store.people(space_id, active_only=active_only)
+
+    def space_name(self, space_id: str) -> str | None:
+        return self.store.space_name(space_id)
+
+    def inspect_space(self, space_id: str, *, limit: int = 50) -> dict | None:
+        return self.store.inspect_space(space_id, limit=limit)

@@ -1,0 +1,81 @@
+# Brain ontology pack: commerce (DTC brands). v0 draft, 2026-12-27
+# Every type extends a core type. Center of gravity: the Customer.
+
+pack: commerce
+version: 0.1.0
+requires: {core: ">=0.1.0"}
+
+object_types:
+  Customer:
+    extends: Person
+    description: Someone who has bought, or has an account. Email is a strong identity.
+    properties:
+      tags: text
+      accepts_marketing: bool
+      first_order_at: timestamp   # derived
+      order_count: int            # derived, recomputed from Orders, never trusted from source alone
+
+  Product:
+    extends: Offering
+    properties:
+      product_type: text
+      vendor: text
+      status: enum                # active, draft, archived
+
+  Variant:
+    extends: Offering
+    description: A sellable version of a Product (size, colour). Links to its Product with variant_of.
+
+  Collection:
+    extends: Category
+
+  Order:
+    extends: Agreement
+    properties:
+      financial_status: enum      # paid, partially_refunded, refunded, pending, voided
+      fulfillment_status: enum
+      cancelled_at: timestamp
+      source_name: text           # web, pos, draft, app id
+
+  Fulfillment:
+    extends: Event
+    description: Goods shipped or handed over.
+    properties:
+      tracking_number: text
+      carrier: text
+
+  Supplier:
+    extends: Organization
+    description: Usually not in Shopify. Comes from chat, email and documents.
+    properties:
+      moq: text
+      lead_time: duration
+
+  DiscountCode:
+    extends: OfferingOption
+    properties:
+      code: text
+
+# Business terms. Each must be confirmed by the owner before the brain quotes it as fact.
+terms:
+  net_sales:
+    definition: sum(Order.subtotal - Order.discount_total) - sum(Refund.amount) for orders not cancelled, by business day
+    excludes: [tax, shipping, tips]
+    confirm: required
+  order_count:
+    definition: count(Order) where cancelled_at is null
+  aov:
+    definition: net_sales / order_count
+  active_customer:
+    definition: Customer with an Order in the last 90 days
+    params: {window_days: 90}
+    confirm: required
+  repeat_rate:
+    definition: share of Customers with 2+ Orders, among Customers with 1+ Order, in window
+  ltv_simple:
+    definition: sum(net_sales) per Customer since first_order_at
+  gross_margin:
+    definition: (net_sales - sum(line quantity * Offering.unit_cost)) / net_sales
+    needs: [Offering.unit_cost]
+  days_of_stock_left:
+    definition: StockLevel.quantity / avg daily units sold (last 28 days)

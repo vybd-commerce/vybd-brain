@@ -5,13 +5,21 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from brain.models import BrandSpaceRow, ClaimEvidenceRow, ClaimRow, ProposalRow, RawInputRow
+from brain.models import (
+    BrandSpaceRow,
+    ClaimEvidenceRow,
+    ClaimRow,
+    PersonRow,
+    ProposalRow,
+    RawInputRow,
+    TeamEventRow,
+)
 from brain.types import (
     BrandSpaceNotFound,
     Claim,
@@ -302,3 +310,224 @@ class Store:
             if status == "accepted":
                 row.resulting_claim_id = crow.id
             return claim_from_row(crow, [ev])
+
+    # ---------- business spaces ----------
+
+    def ensure_space(self, space_id: str, *, kind: str, name: str | None = None) -> None:
+        """Create the space if missing. A later call with a name fills in a missing name."""
+        with self.sf.begin() as s:
+            s.execute(
+                pg_insert(BrandSpaceRow)
+                .values(brand_id=space_id, kind=kind, name=name, created_at=_now())
+                .on_conflict_do_nothing()
+            )
+            if name:
+                s.execute(
+                    update(BrandSpaceRow)
+                    .where(BrandSpaceRow.brand_id == space_id, BrandSpaceRow.name.is_(None))
+                    .values(name=name)
+                )
+
+    def space_name(self, space_id: str) -> str | None:
+        with self.sf() as s:
+            row = s.get(BrandSpaceRow, space_id)
+            return row.name if row else None
+
+    # ---------- team events (idempotency) ----------
+
+    def begin_event(self, event_id: str, *, space_id: str, kind: str, command: str | None,
+                    stale_after: timedelta = timedelta(seconds=90)
+                    ) -> tuple[str, int | None, dict | None]:
+        """Claim an event id. Returns ("new", None, None) when the caller should process it,
+        ("done", status, response) when it was already answered, or ("busy", None, None) when
+        another request is still processing it. A "processing" row older than `stale_after`
+        (a crashed request) is taken over."""
+        with self.sf.begin() as s:
+            inserted = s.execute(
+                pg_insert(TeamEventRow)
+                .values(id=event_id, space_id=space_id, kind=kind, command=command,
+                        status="processing", created_at=_now(), updated_at=_now())
+                .on_conflict_do_nothing()
+                .returning(TeamEventRow.id)
+            ).first()
+            if inserted:
+                return "new", None, None
+            row = s.execute(
+                select(TeamEventRow).where(TeamEventRow.id == event_id).with_for_update()
+            ).scalar_one()
+            if row.status == "done":
+                return "done", row.response_status, row.response
+            if _now() - row.updated_at > stale_after:
+                row.updated_at = _now()
+                return "new", None, None
+            return "busy", None, None
+
+    def finish_event(self, event_id: str, status: int, response: dict | None) -> None:
+        with self.sf.begin() as s:
+            s.execute(
+                update(TeamEventRow).where(TeamEventRow.id == event_id)
+                .values(status="done", response_status=status, response=response,
+                        updated_at=_now())
+            )
+
+    def drop_event(self, event_id: str) -> None:
+        """Forget a failed attempt so the bot's retry processes the event again."""
+        with self.sf.begin() as s:
+            s.execute(delete(TeamEventRow).where(TeamEventRow.id == event_id,
+                                                 TeamEventRow.status == "processing"))
+
+    # ---------- chat inputs ----------
+
+    def add_chat_input(self, space_id: str, *, source_type: str, source_ref: str | None,
+                       content: str, author: str, occurred_at: datetime | None, meta: dict,
+                       processed: bool) -> tuple[str, bool]:
+        """Store one chat input. Idempotent on (space, source_type, source_ref): a repeat
+        returns the existing id and existed=True."""
+        with self.sf.begin() as s:
+            self._require_brand(s, space_id)
+            if source_ref:
+                existing = s.scalars(
+                    select(RawInputRow.id).where(
+                        RawInputRow.brand_id == space_id, RawInputRow.source_type == source_type,
+                        RawInputRow.source_ref == source_ref,
+                    )
+                ).first()
+                if existing:
+                    return str(existing), True
+            row = RawInputRow(
+                id=uuid.uuid4(), brand_id=space_id, content=content, source_type=source_type,
+                author=author[:255], source_ref=source_ref, occurred_at=occurred_at, meta=meta,
+                created_at=_now(), processed_at=_now() if processed else None,
+            )
+            s.add(row)
+        return str(row.id), False
+
+    def claims_for_raw(self, raw_input_id: str) -> list[Claim]:
+        with self.sf() as s:
+            rows = s.scalars(
+                select(ClaimRow)
+                .join(ClaimEvidenceRow, ClaimEvidenceRow.claim_id == ClaimRow.id)
+                .where(ClaimEvidenceRow.raw_input_id == uuid.UUID(raw_input_id))
+            ).all()
+            ev = self._evidence(s, [r.id for r in rows])
+            return [claim_from_row(r, ev.get(r.id, [])) for r in rows]
+
+    def chat_inputs(self, space_id: str, *, since: datetime, source_types: Sequence[str],
+                    limit: int) -> list[dict]:
+        """Chat inputs at or after `since`, oldest first; the newest `limit` when there are
+        more. Guests' inputs are left out."""
+        with self.sf() as s:
+            self._require_brand(s, space_id)
+            when = RawInputRow.occurred_at
+            rows = s.scalars(
+                select(RawInputRow)
+                .where(RawInputRow.brand_id == space_id,
+                       RawInputRow.source_type.in_(list(source_types)),
+                       when >= since)
+                .order_by(when.desc(), RawInputRow.created_at.desc())
+                .limit(limit)
+            ).all()
+            out = [
+                {"content": r.content, "author": r.author, "at": r.occurred_at,
+                 "source_type": r.source_type, "meta": r.meta or {}}
+                for r in reversed(rows)
+            ]
+            return [x for x in out if x["meta"].get("role") != "guest"]
+
+    def raw_sources(self, raw_input_ids: Sequence[str]) -> dict[str, dict]:
+        if not raw_input_ids:
+            return {}
+        with self.sf() as s:
+            rows = s.scalars(
+                select(RawInputRow).where(
+                    RawInputRow.id.in_([uuid.UUID(i) for i in raw_input_ids]))
+            ).all()
+            return {str(r.id): {"author": r.author, "at": r.occurred_at or r.created_at,
+                                "meta": r.meta or {}} for r in rows}
+
+    # ---------- people ----------
+
+    def upsert_person(self, space_id: str, *, person_key: str, phone: str | None,
+                      wa_user_id: str | None, name: str | None, role: str,
+                      at: datetime) -> None:
+        """Add or re-activate a team member (clears valid_to)."""
+        with self.sf.begin() as s:
+            self._require_brand(s, space_id)
+            stmt = pg_insert(PersonRow).values(
+                id=uuid.uuid4(), space_id=space_id, person_key=person_key, phone=phone,
+                wa_user_id=wa_user_id, name=name, role=role, valid_from=at, valid_to=None,
+                updated_at=_now(),
+            )
+            s.execute(stmt.on_conflict_do_update(
+                constraint="uq_people_space_key",
+                set_={"phone": stmt.excluded.phone, "wa_user_id": stmt.excluded.wa_user_id,
+                      "name": stmt.excluded.name, "role": stmt.excluded.role,
+                      "valid_to": None, "updated_at": _now()},
+            ))
+
+    def end_person(self, space_id: str, *, at: datetime, person_key: str | None = None,
+                   name: str | None = None) -> int:
+        """Mark someone as having left, by key, or by name when the key is unknown (only when
+        exactly one active member has that name). Returns how many rows changed."""
+        with self.sf.begin() as s:
+            q = select(PersonRow).where(PersonRow.space_id == space_id,
+                                        PersonRow.valid_to.is_(None))
+            if person_key:
+                q = q.where(PersonRow.person_key == person_key)
+            elif name:
+                q = q.where(PersonRow.name == name)
+            else:
+                return 0
+            rows = s.scalars(q).all()
+            if len(rows) != 1:
+                return 0
+            rows[0].valid_to = at
+            rows[0].updated_at = _now()
+            return 1
+
+    def people(self, space_id: str, *, active_only: bool = True) -> list[dict]:
+        with self.sf() as s:
+            q = select(PersonRow).where(PersonRow.space_id == space_id)
+            if active_only:
+                q = q.where(PersonRow.valid_to.is_(None))
+            return [{"key": r.person_key, "name": r.name, "role": r.role, "phone": r.phone,
+                     "valid_from": r.valid_from, "valid_to": r.valid_to}
+                    for r in s.scalars(q.order_by(PersonRow.valid_from))]
+
+    # ---------- inspection ----------
+
+    def inspect_space(self, space_id: str, *, limit: int = 50) -> dict | None:
+        """Everything stored for one space, newest first (for operators and tests)."""
+        with self.sf() as s:
+            space = s.get(BrandSpaceRow, space_id)
+            if space is None:
+                return None
+            raws = s.scalars(
+                select(RawInputRow).where(RawInputRow.brand_id == space_id)
+                .order_by(RawInputRow.created_at.desc()).limit(limit)
+            ).all()
+            claims = s.scalars(
+                select(ClaimRow).where(ClaimRow.brand_id == space_id)
+                .order_by(ClaimRow.created_at.desc()).limit(limit)
+            ).all()
+            events = s.scalars(
+                select(TeamEventRow).where(TeamEventRow.space_id == space_id)
+                .order_by(TeamEventRow.created_at.desc()).limit(limit)
+            ).all()
+            return {
+                "space": {"id": space.brand_id, "kind": space.kind, "name": space.name,
+                          "created_at": space.created_at},
+                "people": self.people(space_id, active_only=False),
+                "raw_inputs": [
+                    {"source_type": r.source_type, "author": r.author, "content": r.content,
+                     "occurred_at": r.occurred_at, "processed": r.processed_at is not None,
+                     "role": (r.meta or {}).get("role")} for r in raws],
+                "claims": [
+                    {"kind": c.kind, "section": c.section, "text": c.text, "status": c.status,
+                     "authority": c.authority, "embedded": c.embedding is not None,
+                     "created_at": c.created_at} for c in claims],
+                "events": [
+                    {"id": e.id, "kind": e.kind, "command": e.command, "status": e.status,
+                     "response_status": e.response_status, "created_at": e.created_at}
+                    for e in events],
+            }

@@ -33,6 +33,9 @@ class Settings:
     service_token: str = field(default_factory=lambda: os.environ.get("BUILDER_SERVICE_TOKEN", ""))
     # Cron / serverless tick (POST /internal/tick). Empty disables the endpoint.
     cron_secret: str = field(default_factory=lambda: os.environ.get("CRON_SECRET", ""))
+    # WhatsApp team bot (POST /v1/team/events), HMAC key shared with preppr. Empty disables.
+    team_brain_secret: str = field(
+        default_factory=lambda: os.environ.get("TEAM_BRAIN_SECRET", ""))
 
 
 def default_run_budget() -> dict:

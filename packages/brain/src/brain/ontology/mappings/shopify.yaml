@@ -1,0 +1,120 @@
+# Source mapping: Shopify Admin GraphQL -> ontology (core + commerce). v0 draft, 2026-12-27
+# Field names follow the Admin GraphQL API. `verify: true` = check against the
+# API version we pin before relying on it.
+# Raw payloads always land in the event log first; this mapping is re-runnable.
+
+source: shopify
+pack: commerce
+access:
+  auth: OAuth app (Dev Dashboard)
+  scopes: [read_products, read_orders, read_customers, read_inventory, read_locations, read_fulfillments]
+  protected_customer_data: required for Customer name, email, phone, address. Request in app config early.
+  sync: webhooks (orders/create, orders/updated, refunds/create, products/update, customers/update, inventory_levels/update) + nightly reconcile by updated_at
+
+workspace:
+  timezone: Shop.ianaTimezone
+  currency: Shop.currencyCode
+
+introspect:
+  # The business's own extensions. Each one becomes a proposed type or property for the owner to confirm.
+  - metafieldDefinitions(ownerType: PRODUCT | CUSTOMER | ORDER)
+  - metaobjectDefinitions
+  - product types, vendors, tags (distinct values)
+  - sales channels / publications
+
+objects:
+  Shop:
+    to: Organization
+    set: {is_self: true, display_name: name, domain: primaryDomain.url}
+
+  Product:
+    to: Product
+    key: id
+    fields: {name: title, product_type: productType, vendor: vendor, status: status}
+    links:
+      in_category: collections[].id
+
+  ProductVariant:
+    to: Variant
+    key: id
+    fields:
+      name: "{product.title} / {title}"
+      sku: sku
+      price: price                 # decimal string -> cents
+      unit_cost: inventoryItem.unitCost.amount
+    links:
+      variant_of: product.id
+
+  Collection:
+    to: Collection
+    key: id
+    fields: {name: title}
+
+  Customer:
+    to: Customer
+    key: id
+    fields:
+      first_name: firstName
+      last_name: lastName
+      email: defaultEmailAddress.emailAddress   # verify: true
+      phone: defaultPhoneNumber.phoneNumber     # verify: true
+      tags: tags
+      accepts_marketing: emailMarketingConsent.marketingState  # verify: true
+
+  Order:
+    to: Order
+    key: id
+    fields:
+      number: name
+      opened_at: createdAt
+      closed_at: closedAt
+      cancelled_at: cancelledAt
+      subtotal: currentSubtotalPriceSet.shopMoney.amount
+      discount_total: currentTotalDiscountsSet.shopMoney.amount
+      tax_total: currentTotalTaxSet.shopMoney.amount
+      total: currentTotalPriceSet.shopMoney.amount
+      financial_status: displayFinancialStatus
+      fulfillment_status: displayFulfillmentStatus
+      source_name: sourceName
+    links:
+      party_to: {from: customer.id, role: customer}
+      sold_via: channelInformation.channelDefinition.handle   # verify: true
+      at_location: retailLocation.id                          # POS orders only; verify: true
+
+  LineItem:
+    to: AgreementLine
+    key: id
+    fields:
+      name: name
+      quantity: quantity
+      unit_price: originalUnitPriceSet.shopMoney.amount
+      line_total: discountedTotalSet.shopMoney.amount
+    links:
+      line_of: order.id
+      line_offering: variant.id
+
+  Refund:
+    to: Refund
+    key: id
+    fields: {occurred_at: createdAt, amount: totalRefundedSet.shopMoney.amount, reason: note}
+    links: {reverses: order.id}
+
+  Fulfillment:
+    to: Fulfillment
+    key: id
+    fields: {occurred_at: createdAt, tracking_number: "trackingInfo[0].number", carrier: "trackingInfo[0].company"}
+
+  Location:
+    to: Location
+    key: id
+    fields: {name: name, address: address.formatted}
+
+  InventoryLevel:
+    to: StockLevel
+    key: "{inventoryItem.id}:{location.id}"
+    fields:
+      quantity: 'quantities(names: ["available"]).quantity'
+      as_of: updatedAt
+    links:
+      stock_of: inventoryItem.variant.id
+      at_location: location.id

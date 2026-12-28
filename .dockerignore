@@ -1,0 +1,10 @@
+.git
+.venv
+.env
+.env.*
+.vercel
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.import_linter_cache
+evals/runs

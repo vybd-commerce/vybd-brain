@@ -1,0 +1,111 @@
+# Brain ontology pack: restaurant. v0 draft, 2026-12-27
+# Every type extends a core type. Center of gravity: the menu item and time
+# (business day, day-part, shift). Guests are mostly anonymous; don't force them.
+
+pack: restaurant
+version: 0.1.0
+requires: {core: ">=0.1.0"}
+
+object_types:
+  MenuItem:
+    extends: Offering
+    properties:
+      price_type: enum            # fixed, variable (open price), per_unit (by weight)
+      available: bool             # false = 86'd
+      hidden: bool
+
+  ModifierGroup:
+    extends: Category
+    description: A set of choices (milk, sides, temperature) with min/max rules.
+    properties:
+      min_required: int
+      max_allowed: int
+
+  Modifier:
+    extends: OfferingOption       # "oat milk +$0.75"; links to its ModifierGroup with in_category
+
+  MenuCategory:
+    extends: Category
+
+  Check:
+    extends: Agreement
+    description: One order or ticket.
+    properties:
+      order_type: text            # dine-in, takeout, delivery; label as the restaurant named it
+      payment_state: enum         # open, paid, partially_paid, refunded
+      guest_count: int            # often missing
+
+  StaffMember:
+    extends: Person
+    properties:
+      role: enum                  # admin, manager, employee
+      hourly_wage: money          # usually NOT in the POS; the brain asks
+    identity: [external_id, "first_name+last_name"]
+
+  Guest:
+    extends: Person
+    description: Optional. Only when the POS or loyalty actually knows who they are.
+
+  Shift:
+    extends: Event
+    properties:
+      clock_in: timestamp
+      clock_out: timestamp
+      cash_tips: money
+
+  Tender:
+    extends: Category
+    description: Payment method as the restaurant set it up (cash, card, gift card, third-party).
+
+  DayPart:
+    description: Learned per restaurant from order times, then confirmed (e.g. lunch 11:00-15:00).
+    properties:
+      name: text
+      starts: text                # local HH:MM
+      ends: text
+
+  Vendor:
+    extends: Organization
+    description: Food and supply vendors. Not in Clover; comes from chat, invoices, documents.
+
+  Ingredient:
+    extends: Offering
+    description: Not in Clover. Needed for recipe costing later; comes from the owner or invoices.
+
+link_types:
+  recipe_uses:     {from: MenuItem, to: Ingredient, card: many-to-many, inverse: used_in, props: {quantity: text}}
+  worked_by:       {from: Shift,    to: StaffMember, card: many-to-one, inverse: worked}
+  tendered_as:     {from: Payment,  to: Tender,      card: many-to-one, inverse: tender_of}
+  in_daypart:      {from: Check,    to: DayPart,     card: many-to-one, inverse: daypart_of}   # derived from opened_at
+
+terms:
+  net_sales:
+    definition: sum(revenue AgreementLine.line_total + applied Modifier price_delta) - discounts - refunds, by business day
+    excludes: [tax, tips, service_charge, voided lines]
+    confirm: required
+  check_count:
+    definition: count(Check) with payment_state paid or partially_paid
+  check_average:
+    definition: net_sales / check_count
+  sales_by_daypart:
+    definition: net_sales grouped by DayPart
+    needs: [DayPart confirmed]
+  menu_mix:
+    definition: units and net_sales per MenuItem as share of total, by period
+  menu_engineering_class:
+    definition: >
+      star (popular, high margin), plowhorse (popular, low margin),
+      puzzle (unpopular, high margin), dog (unpopular, low margin).
+      Popular = mix share >= 70% of (1 / number of items in category).
+    needs: [Offering.unit_cost]
+  labor_hours:
+    definition: sum(Shift.clock_out - Shift.clock_in) by business day
+  labor_cost_pct:
+    definition: sum(labor_hours * StaffMember.hourly_wage) / net_sales
+    needs: [StaffMember.hourly_wage]
+  void_rate:
+    definition: sum(Void.amount) / (net_sales + sum(Void.amount)), by StaffMember and day
+  discount_rate:
+    definition: sum(discounts) / gross_sales
+  tip_rate:
+    definition: sum(Payment.tip_amount) / net_sales

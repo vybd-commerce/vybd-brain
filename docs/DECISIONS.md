@@ -109,3 +109,16 @@ Choices not covered by the v0 spec (2026-11-01). Newest last.
 - **Runs submitted through the service token are queued straight away.** vybd-agent has already quoted and approved the job, so admin approval would only add a second gate. `AUTO_APPROVE_RUNS` still governs CLI users.
 - **Serverless runner:** `Worker.run_tick(budget_s)` claims runs and executes phases until the next one might not fit (`RUNNER_PHASE_ESTIMATE_SECONDS`, 90s), always after at least one phase. It then checkpoints, sets `lease_expires_at = now()` and logs a `yield` event, so the next tick resumes at once. `POST /internal/tick` (bearer `CRON_SECRET`, 240s) is the cron entry. `POST /v1/runs/{id}/advance?budget_s=` (max 200) lets vybd-agent drive its own run between crons. The long-running `make worker` is unchanged.
 - **Vercel:** `api/index.py` puts the workspace `src/` dirs on `sys.path` and sets `CONTENT_DIR`. Dependencies come from `pyproject.toml` + `uv.lock`. On Vercel the DB engine uses `NullPool`. Migrations run by hand (`make migrate` against Neon's direct URL), never at request time.
+
+## 2026-12-27: This brain becomes Vybd's single brain, with an ontology
+- The `brain` package is the one brain for all of Vybd, not only brand briefs. It will hold business-level memory too: Shopify DTC brands and Clover restaurants first, with real pilot merchants.
+- The ontology is stored as data. `ontology/core.yaml` is fixed and REA-inspired. `ontology/packs/` (commerce, restaurant) only extend core types. Per-business extensions are learned at onboarding and confirmed by the owner.
+- `ontology/mappings/` map source fields to types and are re-runnable over raw payloads. Systems of record remain the truth for transactions; the brain keeps pointers.
+- Draft only: nothing loads these files yet. Next is the b0003 tables migration and a YAML loader.
+
+## 2026-12-27: Team chat events from the WhatsApp bot (brain v1, phase 1)
+- `POST /v1/team/events` implements preppr's team-brain contract (see `docs/TEAM_BRAIN.md`). Replies use the bot's `{"replies": [...]}` shape, not the API envelope.
+- A business is a row in `brain.brand_spaces` with `kind='business'` (migration b0003 adds `kind`, `name` and `parent_id`). We did not rename the table yet.
+- `/remember` and `/decision` are stored as written, with no curator call, like `set_section`. Plain messages are stored unprocessed; the tick extracts claims from them (phase 2).
+- Guests can't save, ask or summarise. Their messages are stored but never become claims, and they are left out of answers and summaries.
+- Before live tenants: switch to a paid model with a no-retention policy (`ALLOW_PAID_MODELS=true`). `:free` models stay for tests. Close public signup (BACKLOG S1).

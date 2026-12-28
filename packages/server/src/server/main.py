@@ -21,6 +21,7 @@ from server.routes import (
     runs,
     score,
     service,
+    team,
 )
 from server.services import Services
 
@@ -51,7 +52,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         return HTMLResponse(UI_FILE.read_text())
 
     for r in (auth.router, brands.router, challenges.router, notes.router, score.router,
-              runs.router, proposals.router, admin.router, service.router, internal.router):
+              runs.router, proposals.router, admin.router, service.router, internal.router,
+              team.router):
         app.include_router(r)
     return app
 

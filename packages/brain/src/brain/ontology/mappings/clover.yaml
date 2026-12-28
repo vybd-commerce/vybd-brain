@@ -1,0 +1,150 @@
+# Source mapping: Clover REST v3 -> ontology (core + restaurant). v0 draft, 2026-12-27
+# Paths are /v3/merchants/{mId}/... Amounts are already integer cents.
+# `verify: true` = confirm in the sandbox and on a pilot merchant before relying on it.
+# Raw payloads always land in the event log first; this mapping is re-runnable.
+
+source: clover
+pack: restaurant
+access:
+  auth: private app, OAuth with expiring tokens (needs Alternate Launch Path set)
+  approval: webhooks need an approved app (private apps included). Plan on polling until approved.
+  rate_limits: 16 req/s and 5 concurrent per token; 50 req/s and 10 concurrent per app. 429 = back off.
+  sync: poll orders/payments/refunds with filter modifiedTime>cursor every few minutes; items, modifiers, employees, order types nightly; webhooks later.
+
+workspace:
+  timezone: merchant properties timezone          # verify: true (GET /v3/merchants/{mId}/properties)
+  currency: merchant currency                    # verify: true
+  business_day_cutoff: ask owner; default 04:00
+
+introspect:
+  - categories, modifier_groups (+ modifiers), order_types, tenders, roles
+  - items with hidden/available flags; whether item.cost is filled (drives the "ask for food cost" question)
+
+objects:
+  Merchant:
+    to: Organization
+    set: {is_self: true, display_name: name}
+
+  Item:                              # GET /items?expand=categories,modifierGroups,itemStock
+    to: MenuItem
+    key: id
+    fields:
+      name: name
+      sku: sku
+      price: price
+      unit_cost: cost                # often empty
+      price_type: priceType          # FIXED | VARIABLE | PER_UNIT
+      available: available
+      hidden: hidden
+    links:
+      in_category: categories[].id
+      option_of: modifierGroups[].modifiers[].id   # verify: true (may need a separate fetch per group)
+      variant_of: itemGroup.id                     # only when the merchant uses item groups
+
+  Category:
+    to: MenuCategory
+    key: id
+    fields: {name: name}
+
+  ModifierGroup:
+    to: ModifierGroup
+    key: id
+    fields: {name: name, min_required: minRequired, max_allowed: maxAllowed}
+
+  Modifier:
+    to: Modifier
+    key: id
+    fields: {name: name, price_delta: price}
+    links: {in_category: modifierGroup.id}
+
+  ItemStock:                         # GET /item_stocks
+    to: StockLevel
+    key: item.id
+    fields: {quantity: quantity}
+    links: {stock_of: item.id}
+
+  OrderType:
+    to: Channel
+    key: id
+    fields: {name: label, kind: "dine_in | takeout | delivery | other (inferred from label, owner confirms)"}
+
+  Tender:
+    to: Tender
+    key: id
+    fields: {name: label}
+
+  Employee:
+    to: StaffMember
+    key: id
+    fields: {first_name: name, role: role}        # hourly_wage not expected; the brain asks
+
+  Shift:                             # GET /employees/{id}/shifts or /shifts  (verify: true)
+    to: Shift
+    key: id
+    fields: {clock_in: inTime, clock_out: outTime, cash_tips: cashTipsCollected, occurred_at: inTime}
+    links: {worked_by: employee.id}
+
+  Customer:                          # sparse for most restaurants
+    to: Guest
+    key: id
+    fields:
+      first_name: firstName
+      last_name: lastName
+      email: "emailAddresses[0].emailAddress"
+      phone: "phoneNumbers[0].phoneNumber"
+      marketing_opt_in: marketingAllowed
+
+  Order:                             # GET /orders?filter=modifiedTime>X&expand=lineItems,lineItems.modifications,payments,refunds,discounts,orderType,employee
+    to: Check
+    key: id
+    fields:
+      opened_at: createdTime         # ms epoch
+      closed_at: modifiedTime        # approximation; verify: true
+      total: total
+      payment_state: paymentState
+      status: state
+      guest_count: null              # verify: true; not known to exist
+    links:
+      sold_via: orderType.id
+      handled_by: employee.id
+      party_to: {from: "customers[].id", role: customer}
+      in_daypart: derived from opened_at + confirmed DayParts
+    skip_if: testMode == true
+
+  LineItem:
+    to: AgreementLine
+    key: id
+    fields:
+      name: name
+      quantity: unitQty              # thousandths for PER_UNIT items; verify: true
+      unit_price: price
+      is_revenue: isRevenue
+    links:
+      line_of: order.id
+      line_offering: item.id
+      option_applied: "modifications[].modifier.id"
+
+  Payment:
+    to: Payment
+    key: id
+    fields:
+      occurred_at: createdTime
+      amount: amount
+      tip_amount: tipAmount
+      tax_amount: taxAmount
+      result: result
+    links:
+      settles: order.id
+      tendered_as: tender.id
+      handled_by: employee.id
+
+  Refund:
+    to: Refund
+    key: id
+    fields: {occurred_at: createdTime, amount: amount}
+    links: {reverses: payment.id}
+
+  VoidedLineItem:                    # verify: true. How Clover exposes deleted/voided lines is unconfirmed.
+    to: Void
+    key: id
+    links: {reverses: order.id}
