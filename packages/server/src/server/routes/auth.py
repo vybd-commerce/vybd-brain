@@ -32,6 +32,10 @@ def user_out(u: User, svc, brand_count: int | None = None) -> dict:
 @router.post("/auth/signup", status_code=201)
 def signup(body: SignupIn, s: SessionDep, svc: SvcDep) -> dict:
     """# STUB: no email verification or login flow in v0 — one signup per email."""
+    if not svc.settings.public_signup:
+        raise ApiError(403, "signup_closed", "Public signup is closed",
+                       instructions="Accounts are created by Vybd. Ask the Vybd team for "
+                                    "access.")
     email = body.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise ApiError(422, "invalid_email", "That doesn't look like an email address",

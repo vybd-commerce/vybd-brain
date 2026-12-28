@@ -208,3 +208,26 @@ def test_ui_page_and_brand_runs(client, brand) -> None:
     assert r.status_code == 200 and "Vybd Brand View" in r.text
     runs = client.get(f"/v1/brands/{brand['id']}/runs", headers=brand["headers"]).json()
     assert runs["ok"] and runs["data"]["runs"] == []
+
+
+def test_signup_closed_when_public_signup_off(services) -> None:
+    from fastapi.testclient import TestClient
+
+    from server.main import create_app
+
+    services.settings = Settings(admin_emails=frozenset(), public_signup=False)
+    r = TestClient(create_app(services=services)).post(
+        "/v1/auth/signup", json={"email": "someone@example.com"})
+    assert r.status_code == 403
+    assert r.json()["errors"][0]["code"] == "signup_closed"
+
+
+def test_public_signup_defaults_off_when_hosted(monkeypatch) -> None:
+    monkeypatch.delenv("PUBLIC_SIGNUP", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
+    assert Settings().public_signup is True
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    assert Settings().public_signup is False
+    monkeypatch.setenv("PUBLIC_SIGNUP", "true")
+    assert Settings().public_signup is True

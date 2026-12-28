@@ -13,6 +13,11 @@ def _bool(name: str, default: bool = False) -> bool:
     return os.environ.get(name, str(default)).lower() in ("1", "true", "yes")
 
 
+def _hosted() -> bool:
+    """Running on Vercel or Railway (not a laptop or CI)."""
+    return bool(os.environ.get("VERCEL") or os.environ.get("RAILWAY_ENVIRONMENT"))
+
+
 @dataclass
 class Settings:
     content_dir: pathlib.Path = field(
@@ -33,6 +38,8 @@ class Settings:
     service_token: str = field(default_factory=lambda: os.environ.get("BUILDER_SERVICE_TOKEN", ""))
     # Cron / serverless tick (POST /internal/tick). Empty disables the endpoint.
     cron_secret: str = field(default_factory=lambda: os.environ.get("CRON_SECRET", ""))
+    # POST /v1/auth/signup. Off by default when hosted: users come from /v1/service/users.
+    public_signup: bool = field(default_factory=lambda: _bool("PUBLIC_SIGNUP", not _hosted()))
     # WhatsApp team bot (POST /v1/team/events), HMAC key shared with preppr. Empty disables.
     team_brain_secret: str = field(
         default_factory=lambda: os.environ.get("TEAM_BRAIN_SECRET", ""))
