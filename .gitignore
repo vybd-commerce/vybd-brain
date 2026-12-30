@@ -11,3 +11,4 @@ dist/
 !.env.example
 .vercel
 .env*
+*.private.md
