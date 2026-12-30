@@ -189,18 +189,34 @@ class BrandBrain:
         )
         return raw_id
 
+    def classify_chat(self, text: str) -> team.Intent:
+        """Sort a plain one-to-one message: fact, decision, question or chatter.
+        Provider trouble or an unsure answer means chatter (store it, say nothing)."""
+        if team.is_chatter(text):
+            return team.CHATTER
+        try:
+            result = self.llm.complete_structured(
+                team.INTENT_SYSTEM, team.intent_prompt(text), team.Intent, max_tokens=300)
+        except ProviderError:
+            log.warning("intent classification failed; treating as chatter", exc_info=True)
+            return team.settle(team.CHATTER, text)
+        return team.settle(result.value, text)
+
     def remember(self, space_id: str, text: str, *, kind: str, author: str,
-                 source_ref: str | None, occurred_at: datetime | None, meta: dict) -> Claim:
-        """Save a fact or decision exactly as written (no curator), with its chat source.
+                 source_ref: str | None, occurred_at: datetime | None, meta: dict,
+                 claim_text: str | None = None, confidence: float = 1.0) -> Claim:
+        """Save a fact or decision (no curator), with its chat source. The claim is `text`
+        as written, or `claim_text` (a restatement) when given; the raw input keeps `text`.
         A retry with the same source_ref returns the claim saved the first time."""
         if kind not in ("fact", "decision"):
             raise ValueError("kind must be fact or decision")
-        text = text.strip()
+        raw_text = text.strip()
+        text = (claim_text or "").strip() or raw_text
         if not text:
             raise ValueError("text is empty")
         source_type = "chat_decision" if kind == "decision" else "chat_remember"
         raw_id, existed = self.store.add_chat_input(
-            space_id, source_type=source_type, source_ref=source_ref, content=text,
+            space_id, source_type=source_type, source_ref=source_ref, content=raw_text,
             author=author, occurred_at=occurred_at, meta=meta, processed=False,
         )
         if existed and (claims := self.store.claims_for_raw(raw_id)):
@@ -214,7 +230,7 @@ class BrandBrain:
             vec = None
         claims, _ = self.store.commit_claims(space_id, raw_id, [NewClaim(
             text=text, section="decisions" if kind == "decision" else "notes", kind=kind,
-            confidence=1.0, excerpt=text[:500], embedding=vec, authority="user",
+            confidence=confidence, excerpt=raw_text[:500], embedding=vec, authority="user",
         )])
         return claims[0]
 

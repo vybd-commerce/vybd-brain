@@ -232,3 +232,115 @@ def test_inspect_business(team_client, biz) -> None:
     assert [c["text"] for c in data["claims"]] == ["oven runs hot"]
     assert {r["source_type"] for r in data["raw_inputs"]} == {"chat_message", "chat_remember"}
     assert len(data["events"]) == 2
+
+
+# ---------- plain one-to-one messages (no slash command) ----------
+
+def intent_llm(kind: str, text: str = "", confidence: float = 0.9,
+               answer: str = "an answer") -> FakeLLM:
+    from brain.team import Intent
+    return FakeLLM(structured_handlers={Intent: lambda s, u: Intent(
+        kind=kind, text=text, confidence=confidence)}, text_handler=lambda s, u: answer)
+
+
+def structured_calls(llm: FakeLLM) -> int:
+    return sum(1 for c in llm.calls if c["kind"] == "structured")
+
+
+def test_settle_and_chatter_rules() -> None:
+    from brain.team import CHATTER, Intent, is_chatter, settle
+    assert is_chatter("ok") and is_chatter("Thanks!") and is_chatter("👍👍") and is_chatter("k")
+    assert not is_chatter("supplier is Uline")
+    sure = Intent(kind="fact", text="x", confidence=0.9)
+    assert settle(sure, "x") == sure
+    assert settle(Intent(kind="fact", text="x", confidence=0.5), "x") == CHATTER
+    # an unsure save that ends in '?' is still answered
+    assert settle(Intent(kind="fact", confidence=0.5), "who is our rep?").kind == "question"
+    assert settle(CHATTER, "do we open sunday?").kind == "question"
+
+
+@pytest.mark.db
+def test_plain_fact_is_saved_and_echoed(team_client, services, biz) -> None:
+    said = "supplier for paper cups is now Uline, $42/case, rep is Dan 555-0182"
+    services.brain.llm = intent_llm(
+        "fact", "Paper cup supplier is Uline, $42/case, rep Dan 555-0182.")
+    r = post(team_client, event(biz, text=said, chat_type="direct"))
+    assert r.json() == {"replies": [{"text":
+        "Saved: Paper cup supplier is Uline, $42/case, rep Dan 555-0182."}]}
+    [c] = services.brain.store.claims(biz)
+    assert (c.kind, c.section) == ("fact", "notes")
+    raw = services.brain.store.chat_inputs(
+        biz, since=datetime(2026, 1, 1, tzinfo=UTC), source_types=["chat_remember"], limit=5)
+    assert [m["content"] for m in raw] == [said]  # the person's own words are kept
+
+
+@pytest.mark.db
+def test_plain_decision_is_logged(team_client, services, biz) -> None:
+    services.brain.llm = intent_llm("decision", "Closed Mondays starting February.")
+    r = post(team_client, event(biz, text="decided: closed mondays from feb",
+                                chat_type="direct"))
+    assert r.json()["replies"][0]["text"] == "Decision logged: Closed Mondays starting February."
+    [c] = services.brain.store.claims(biz)
+    assert c.kind == "decision"
+
+
+@pytest.mark.db
+def test_plain_question_is_answered(team_client, services, biz) -> None:
+    post(team_client, event(biz, "command", "remember", "cups come from Uline"))
+    services.brain.llm = intent_llm("question", "Who do we order cups from?",
+                                    answer="Uline (Ravi, 27 Dec)")
+    r = post(team_client, event(biz, text="who do we order cups from", chat_type="direct"))
+    assert r.json() == {"replies": [{"text": "Uline (Ravi, 27 Dec)"}]}
+    assert [c.text for c in services.brain.store.claims(biz)] == ["cups come from Uline"]
+
+
+@pytest.mark.db
+def test_unsure_or_chatter_is_kept_silently(team_client, services, biz) -> None:
+    services.brain.llm = llm = intent_llm("fact", "maybe something", confidence=0.4)
+    r = post(team_client, event(biz, text="the fridge thing again", chat_type="direct"))
+    assert r.status_code == 202 and r.content == b""
+    r = post(team_client, event(biz, text="thanks!", chat_type="direct"))
+    assert r.status_code == 202
+    assert structured_calls(llm) == 1  # "thanks!" never reached the classifier
+    services.brain.ensure_space(biz)
+    assert services.brain.store.claims(biz) == []
+    got = services.brain.store.chat_inputs(
+        biz, since=datetime(2026, 1, 1, tzinfo=UTC), source_types=["chat_message"], limit=10)
+    assert [m["content"] for m in got] == ["the fridge thing again", "thanks!"]
+
+
+@pytest.mark.db
+def test_group_and_guest_messages_are_not_classified(team_client, services, biz) -> None:
+    services.brain.llm = llm = intent_llm("fact", "x")
+    assert post(team_client, event(biz, text="supplier is Uline")).status_code == 202
+    assert post(team_client, event(biz, text="supplier is Uline", role="guest",
+                                   chat_type="direct")).status_code == 202
+    assert structured_calls(llm) == 0
+    services.brain.ensure_space(biz)
+    assert services.brain.store.claims(biz) == []
+
+
+@pytest.mark.db
+def test_classifier_outage_still_answers_questions(team_client, services, biz,
+                                                   monkeypatch) -> None:
+    from brain.providers import ProviderError
+
+    def down(*a, **k):
+        raise ProviderError("HTTP 401")
+
+    services.brain.llm = FakeLLM(text_handler=lambda s, u: "We open at 9 (Asha, 27 Dec)")
+    monkeypatch.setattr(services.brain.llm, "complete_structured", down)
+    post(team_client, event(biz, "command", "remember", "we open at 9"))
+    r = post(team_client, event(biz, text="when do we open?", chat_type="direct"))
+    assert r.json()["replies"][0]["text"].startswith("We open at 9")
+    r = post(team_client, event(biz, text="new oven arrives tuesday", chat_type="direct"))
+    assert r.status_code == 202
+
+
+@pytest.mark.db
+def test_plain_fact_retry_saves_once(team_client, services, biz) -> None:
+    services.brain.llm = intent_llm("fact", "Wi-Fi password is dosa2026.")
+    ev = event(biz, text="wifi pw is dosa2026", chat_type="direct")
+    first, second = post(team_client, ev), post(team_client, ev)
+    assert first.json() == second.json()
+    assert len(services.brain.store.claims(biz)) == 1

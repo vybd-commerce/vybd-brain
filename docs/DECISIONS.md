@@ -122,3 +122,11 @@ Choices not covered by the v0 spec (2026-11-01). Newest last.
 - `/remember` and `/decision` are stored as written, with no curator call, like `set_section`. Plain messages are stored unprocessed; the tick extracts claims from them (phase 2).
 - Guests can't save, ask or summarise. Their messages are stored but never become claims, and they are left out of answers and summaries.
 - Before live tenants: switch to a paid model with a no-retention policy (`ALLOW_PAID_MODELS=true`). `:free` models stay for tests. Close public signup (BACKLOG S1).
+
+## 2026-12-30: Plain one-to-one messages are understood, not only stored
+- The Vybd WhatsApp number is for people managing their business by text, so typing `/remember` can't be required. A direct message from owner/staff is sorted by one structured LLM call (`team.Intent`): fact, decision, question or chatter.
+- Saves need confidence ≥ 0.75, questions ≥ 0.5, and a trailing `?` is answered anyway. Unsure means chatter (silent, stored), because a wrong save is worse than a missed one.
+- The saved claim is the model's one-sentence restatement and is echoed back ("Saved: …") so the person sees a misread at once; the raw input keeps their exact words.
+- Group messages are not classified: groups answer @mentions only.
+- No contract change for the bot: it already posts replies for `message` events.
+- Still missing: a way to undo a wrong save (`/forget`, next step).

@@ -11,7 +11,8 @@ Set preppr's `TEAM_BRAIN_URL` to `https://<brain host>/v1/team/events`.
 | Event | Stored | Response |
 |---|---|---|
 | bad signature, or timestamp more than 5 min off | nothing | 401 |
-| `message` | raw input `chat_message`, unprocessed (the tick extracts claims later); guests' messages are stored already processed, so they never become claims | 202, empty |
+| `message` in a **direct** chat from owner/staff | sorted by an LLM into fact, decision, question or chatter (see below) | fact: 200 "Saved: <sentence>"; decision: 200 "Decision logged: <sentence>"; question: 200, answered like `/ask`; chatter: 202, empty |
+| `message` in a group, or from a guest | raw input `chat_message`, unprocessed (the tick extracts claims later); guests' messages are stored already processed, so they never become claims | 202, empty |
 | `/remember` | raw input `chat_remember`, plus a `fact` claim exactly as written | 200 "Saved." |
 | `/decision` | raw input `chat_decision`, plus a `decision` claim | 200 "Decision logged." |
 | `/ask` | raw input `chat_ask` | 200, answered only from this business's claims and the last 14 days of chat |
@@ -23,6 +24,14 @@ Set preppr's `TEAM_BRAIN_URL` to `https://<brain host>/v1/team/events`.
 - **Idempotency:** the `brain.team_events` table is keyed by event `id`. A repeat returns the stored answer. If an attempt is still running, the repeat gets 503 so the bot retries. A failed attempt is forgotten and returns 503, so the bot's retry processes it again.
 - **Time budget:** answers get 45 s. Past that, the brain replies "That took me too long…", because the bot's limit is 60 s.
 - **Isolation:** every read is filtered by `business`. Prompts wrap people's text as data.
+
+## Plain one-to-one messages
+People text the bot normally; slash commands still work as shortcuts.
+- Acknowledgements ("ok", "thanks", emoji only) skip the LLM and are kept as chatter.
+- Fact or decision needs confidence ≥ 0.75. The claim is the classifier's one-sentence restatement, which is echoed back so a misread shows at once; the raw input keeps the person's own words. Stored as `chat_remember` / `chat_decision` with `meta.auto`.
+- Question needs confidence ≥ 0.5. Any message ending in `?` that isn't a sure save is also answered.
+- Anything else, or a classifier failure, is chatter: kept as `chat_message`, no reply. A wrong save is worse than a missed one.
+- Group messages are never classified; groups answer `@mentions`, which the bot sends as `/ask`.
 
 ## Requests to preppr (open)
 1. **Push endpoint:** `POST <BOT_URL>/team/notify`, signed the same way as events. Body:

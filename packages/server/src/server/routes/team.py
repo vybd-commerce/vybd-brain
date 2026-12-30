@@ -21,7 +21,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
-from brain import BrandBrain
+from brain import BrandBrain, team
 from server.auth import SvcDep
 
 log = logging.getLogger("server.team")
@@ -150,9 +150,25 @@ def handle(brain: BrandBrain, ev: TeamEvent) -> tuple[int, dict | None]:
         return 204, None
 
     if ev.kind == "message":
-        if text:
-            brain.record_chat(space, text, source_type="chat_message", processed=guest,
-                              **common)
+        if not text:
+            return 202, None
+        # Plain talk to the bot one-to-one gets understood; group talk is only kept
+        # (groups answer @mentions, which arrive as /ask commands).
+        intent = (brain.classify_chat(text) if ev.chat.type == "direct" and not guest
+                  else team.CHATTER)
+        if intent.kind in ("fact", "decision"):
+            claim = brain.remember(
+                space, text, kind=intent.kind, claim_text=intent.text,
+                confidence=intent.confidence,
+                **{**common, "meta": {**common["meta"], "auto": intent.kind}})
+            label = "Decision logged" if intent.kind == "decision" else "Saved"
+            return 200, replies(f"{label}: {claim.text}")
+        if intent.kind == "question":
+            brain.record_chat(space, text, source_type="chat_ask", processed=True,
+                              **{**common, "meta": {**common["meta"], "auto": "question"}})
+            return 200, replies(brain.answer(space, intent.text or text))
+        brain.record_chat(space, text, source_type="chat_message", processed=guest,
+                          **common)
         return 202, None
 
     # kind == "command"
