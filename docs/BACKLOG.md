@@ -1,4 +1,4 @@
-# Vybd Brand Builder: backlog and roadmap (2026-11-01)
+# Vybd Brain (formerly Brand Builder): backlog and roadmap (2026-11-01)
 
 This is the same system as [ARCHITECTURE.md](ARCHITECTURE.md), with every component colour-coded by status.
 

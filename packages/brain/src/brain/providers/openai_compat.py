@@ -67,7 +67,7 @@ class _HTTP:
         self.sleep = sleep
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         if is_openrouter(base_url):
-            headers["X-Title"] = "Vybd Brand Builder"
+            headers["X-Title"] = "Vybd Brain"
         self.client = client or httpx.Client(timeout=timeout)
         self.headers = headers
 

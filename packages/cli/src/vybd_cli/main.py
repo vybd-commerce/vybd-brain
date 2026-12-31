@@ -15,7 +15,7 @@ import typer
 
 from vybd_cli import client, config, render
 
-app = typer.Typer(help="Vybd Brand Builder CLI", no_args_is_help=True, add_completion=False)
+app = typer.Typer(help="Vybd Brain CLI", no_args_is_help=True, add_completion=False)
 brand_app = typer.Typer(help="Create, list and switch brands.", no_args_is_help=True)
 challenge_app = typer.Typer(help="Work through the brand brief challenges.",
                             no_args_is_help=True)

@@ -5,7 +5,7 @@ requires-python = "==3.12.*"
 [manifest]
 members = [
     "vybd-brain",
-    "vybd-brand-builder",
+    "vybd-brain-workspace",
     "vybd-cli",
     "vybd-runner",
     "vybd-server",
@@ -684,7 +684,7 @@ requires-dist = [
 ]
 
 [[package]]
-name = "vybd-brand-builder"
+name = "vybd-brain-workspace"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [

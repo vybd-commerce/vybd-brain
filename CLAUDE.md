@@ -1,4 +1,4 @@
-# Vybd Brand Builder: working notes for Claude Code
+# Vybd Brain (formerly Vybd Brand Builder): working notes for Claude Code
 
 Founders finish a guided ~10-minute brand brief through the `vybd` CLI, then submit it for a budgeted, checkpointed background "Brand Brain run". The run returns a report plus proposed brief changes. The v0 spec is the contract; `docs/DECISIONS.md` records where we deviate from it.
 

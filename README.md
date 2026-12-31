@@ -1,8 +1,14 @@
-# Vybd Brand Builder
+# Vybd Brain
 
-Research service behind [Vybd](https://www.vybd.ai). A founder (or their AI agent) completes a guided brand brief, then submits it for a budgeted, checkpointed research run. The run returns a report and proposed changes to the brief, each backed by evidence.
+The one brain behind [Vybd](https://www.vybd.ai): the memory layer for every business and brand on Vybd. Formerly `vybd-brand-builder`.
 
-The [vybd-agent](https://github.com/vybd-commerce/vybd-agent) app calls this service for its `brand_research` job.
+It holds:
+- **Business memory:** facts, decisions and questions from the team's chat (the WhatsApp bot in `vybd-commerce/bots` posts to `/v1/team/events`; contract in [docs/TEAM_BRAIN.md](docs/TEAM_BRAIN.md)).
+- **Brand knowledge:** claims with evidence, the brief, retrieval, proposals.
+- **Research runs:** a founder (or their AI agent) completes a guided brand brief, then submits it for a budgeted, checkpointed run that returns a report and evidence-backed changes to the brief.
+- **Ontology** drafts for commerce and restaurants (`packages/brain/src/brain/ontology/`, not loaded yet).
+
+Other Vybd services talk to it only over HTTP. Who owns what across repos: see the [org profile](https://github.com/vybd-commerce).
 
 ## How it is built
 
@@ -30,7 +36,7 @@ make e2e-fake          # scripted founder run end to end
 
 ## Status
 
-Early. Web search is a placeholder (`packages/runner/src/runner/search.py`), so market research is not yet real. See `docs/BACKLOG.md`.
+Early. Web search uses Tavily when `SEARCH_PROVIDER=tavily` and a fake provider otherwise. See `docs/BACKLOG.md`.
 
 ## Contributing
 

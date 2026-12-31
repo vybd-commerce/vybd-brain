@@ -1,4 +1,4 @@
-# Vybd Brand Builder: architecture (as built, 2026-11-01)
+# Vybd Brain (formerly Brand Builder): architecture (as built, 2026-11-01)
 
 A founder completes a guided ~10-minute brand brief through the `vybd` CLI, driven by Claude Code or typed by hand. They then submit it for a budgeted, checkpointed background **Brand Brain run**, which returns a report plus proposed brief changes. The founder accepts or rejects each proposal.
 

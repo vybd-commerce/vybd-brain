@@ -30,7 +30,7 @@ UI_FILE = pathlib.Path(__file__).parent / "ui" / "index.html"
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
-    app = FastAPI(title="Vybd Brand Builder", version=VERSION)
+    app = FastAPI(title="Vybd Brain", version=VERSION)
     app.state.services = services or Services(settings or Settings())
     errors.install(app)
 

@@ -1,7 +1,7 @@
 [project]
-name = "vybd-brand-builder"
+name = "vybd-brain-workspace"
 version = "0.0.0"
-description = "Vybd Brand Builder — workspace root (not a package)"
+description = "Vybd Brain — workspace root (not a package)"
 requires-python = ">=3.12,<3.13"
 dependencies = ["vybd-brain", "vybd-server", "vybd-runner", "vybd-cli"]
 
