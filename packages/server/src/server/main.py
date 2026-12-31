@@ -16,6 +16,7 @@ from server.routes import (
     brands,
     challenges,
     internal,
+    memory,
     notes,
     proposals,
     runs,
@@ -53,7 +54,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     for r in (auth.router, brands.router, challenges.router, notes.router, score.router,
               runs.router, proposals.router, admin.router, service.router, internal.router,
-              team.router):
+              team.router, memory.router):
         app.include_router(r)
     return app
 

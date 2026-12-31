@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
-from brain import curator, team
+from brain import curator, memory, team
 from brain.brief import build_brief
 from brain.providers import Embedder, LLMProvider, ProviderError
 from brain.retrieval import Retriever
@@ -15,10 +16,12 @@ from brain.store import NewClaim, Store
 from brain.types import (
     CLAIM_KINDS,
     USER_SOURCE_TYPES,
+    BrandSpaceNotFound,
     BriefView,
     Claim,
     IngestResult,
     Proposal,
+    SpaceConflict,
 )
 
 DEFAULT_STATUSES = ("accepted",)
@@ -291,3 +294,142 @@ class BrandBrain:
 
     def inspect_space(self, space_id: str, *, limit: int = 50) -> dict | None:
         return self.store.inspect_space(space_id, limit=limit)
+
+    # --- app records: the memory layer (CONTRACT.md) ---
+    def link_business(self, business: str, name: str,
+                      brands: list[tuple[str, str]]) -> list[str]:
+        """Create or rename a business space and its brand spaces."""
+        biz = self.store.space(business)
+        if biz is not None and biz["kind"] != "business":
+            raise SpaceConflict(f"{business} is not a business space")
+        for brand_id, _ in brands:
+            if brand_id == business:
+                raise SpaceConflict("a brand can't share its business's id")
+            sp = self.store.space(brand_id)
+            if sp is not None and (sp["kind"] == "business"
+                                   or (sp["parent_id"] and sp["parent_id"] != business)):
+                raise SpaceConflict(f"brand {brand_id} belongs elsewhere")
+        self.store.link_space(business, kind="business", name=name)
+        for brand_id, brand_name in brands:
+            self.store.link_space(brand_id, kind="brand", name=brand_name, parent_id=business)
+        return [b for b, _ in brands]
+
+    def remove_brand(self, brand: str) -> None:
+        sp = self.store.space(brand)
+        if sp is None or sp["kind"] != "brand":
+            raise BrandSpaceNotFound(brand)
+        self.store.supersede_space(brand)
+
+    def delete_business(self, business: str) -> int:
+        sp = self.store.space(business)
+        if sp is None or sp["kind"] != "business":
+            raise BrandSpaceNotFound(business)
+        return self.store.delete_spaces([*self.store.child_spaces(business), business])
+
+    def _brand_of(self, business: str, brand: str) -> bool:
+        sp = self.store.space(brand)
+        return sp is not None and sp["kind"] == "brand" and sp["parent_id"] == business
+
+    def apply_record(self, *, event_id: str, business: str, brand: str, record_type: str,
+                     record_id: str, version: int, op: str, at: datetime, author: str,
+                     data: dict | None) -> tuple[str, str | None]:
+        """Apply one record event. Returns (status, error) per CONTRACT §4.3.
+        Provider errors propagate: the caller answers 503 and the app retries the batch."""
+        if not self._brand_of(business, brand):
+            return "unknown_space", None
+        if record_type not in memory.RECORD_TYPES:
+            return "rejected", f"unknown record type {record_type!r}"
+        ref = memory.source_ref(record_type, record_id)
+        meta = {"event_id": event_id, "op": op,
+                "record": {"type": record_type, "id": record_id, "version": version}}
+        if op == "delete":
+            if data is not None:
+                return "rejected", "a delete carries no data"
+            status = self.store.apply_record(
+                brand, source_type=memory.RECORD_SOURCE, source_ref=ref, version=version,
+                op=op, content="(deleted)", author=author, occurred_at=at, meta=meta,
+                claims=[])
+            return status, None
+        if data is None:
+            return "rejected", "an upsert needs data"
+        try:
+            parsed = memory.parse(record_type, data)
+        except ValidationError as e:
+            first = e.errors()[0]
+            where = ".".join(str(x) for x in first["loc"]) or "data"
+            return "rejected", f"{where}: {first['msg']}"[:1000]
+        conv = memory.convert(record_type, parsed)
+        # Skip the embedding call when the version can't apply.
+        state = self.store.record_state(brand, memory.RECORD_SOURCE, ref)
+        if state is not None and (version < state[0] or version == state[0]):
+            return ("duplicate" if version == state[0] and state[1] == "upsert"
+                    else "stale"), None
+        vectors = self.embedder.embed([d.embed_text for d in conv.drafts]) if conv.drafts else []
+        claims = [NewClaim(text=d.text, section=d.section, kind=d.kind, confidence=1.0,
+                           excerpt=d.text[:500], embedding=v,
+                           authority=memory.RECORD_AUTHORITY)
+                  for d, v in zip(conv.drafts, vectors, strict=True)]
+        status = self.store.apply_record(
+            brand, source_type=memory.RECORD_SOURCE, source_ref=ref, version=version, op=op,
+            content=conv.content, author=author, occurred_at=at,
+            meta={**meta, "title": conv.title, **conv.meta}, claims=claims)
+        return status, None
+
+    def memory_scope(self, business: str, brand: str | None) -> list[str] | None:
+        """Spaces a read covers: a brand and its business, or a business and all its brands.
+        None when the business (or the brand under it) isn't linked."""
+        biz = self.store.space(business)
+        if biz is None or biz["kind"] != "business":
+            return None
+        if brand is not None:
+            return [brand, business] if self._brand_of(business, brand) else None
+        return [business, *self.store.child_spaces(business)]
+
+    @staticmethod
+    def _source_types(sources: list[str] | None) -> list[str]:
+        chosen = sources or list(memory.SOURCES)
+        out: list[str] = []
+        if "records" in chosen:
+            out.append(memory.RECORD_SOURCE)
+        if "team_chat" in chosen:
+            out += list(memory.CHAT_SOURCES)
+        return out
+
+    def search_memory(self, business: str, query: str, *, brand: str | None = None,
+                      sources: list[str] | None = None,
+                      k: int = 10) -> list[tuple[Claim, dict]] | None:
+        scope = self.memory_scope(business, brand)
+        if scope is None:
+            return None
+        [vec] = self.embedder.embed([query])
+        return self.store.search_scope(scope, vec, source_types=self._source_types(sources),
+                                       k=k)
+
+    def ask_memory(self, business: str, question: str, *, brand: str | None = None,
+                   sources: list[str] | None = None,
+                   today: date | None = None) -> tuple[str, list[dict]] | None:
+        """Answer only from what search returns. (answer, sources); None if not linked."""
+        hits = self.search_memory(business, question, brand=brand, sources=sources, k=12)
+        if hits is None:
+            return None
+        if not hits:
+            return memory.NOTHING_KNOWN, []
+        today = today or datetime.now(UTC).date()
+        lines = []
+        for c, raw in hits:
+            src = memory.source_out(raw)
+            if src["kind"] == "record":
+                label = f"{src['type']}" + (f" \"{src['title']}\"" if src.get("title") else "")
+            else:
+                label = f"chat, {team.short_author(raw['author'])}, {team.fmt_when(raw['at'])}"
+            stale = " (may be out of date)" if memory.out_of_date(raw["meta"], today) else ""
+            lines.append(f"- [{c.kind}] {c.text} ({label}){stale}")
+        result = self.llm.complete(memory.ASK_SYSTEM, memory.ask_prompt(question, lines),
+                                   max_tokens=600)
+        answer = result.text.strip() or memory.NOTHING_KNOWN
+        seen: list[dict] = []
+        for _, raw in hits:
+            src = memory.source_out(raw)
+            if src not in seen:
+                seen.append(src)
+        return answer, seen

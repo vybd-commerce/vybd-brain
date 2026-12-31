@@ -43,6 +43,9 @@ class Settings:
     # WhatsApp team bot (POST /v1/team/events), HMAC key shared with preppr. Empty disables.
     team_brain_secret: str = field(
         default_factory=lambda: os.environ.get("TEAM_BRAIN_SECRET", ""))
+    # App -> brain memory layer (/v1/memory/*, CONTRACT.md), HMAC key shared with the app.
+    # Empty disables.
+    memory_secret: str = field(default_factory=lambda: os.environ.get("MEMORY_SECRET", ""))
 
 
 def default_run_budget() -> dict:

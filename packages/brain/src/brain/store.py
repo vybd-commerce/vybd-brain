@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -531,3 +531,165 @@ class Store:
                      "response_status": e.response_status, "created_at": e.created_at}
                     for e in events],
             }
+
+
+    # ---------- app records (CONTRACT.md: memory layer) ----------
+
+    def link_space(self, space_id: str, *, kind: str, name: str,
+                   parent_id: str | None = None) -> None:
+        """Create the space, or rename it and set its parent."""
+        with self.sf.begin() as s:
+            s.execute(
+                pg_insert(BrandSpaceRow)
+                .values(brand_id=space_id, kind=kind, name=name, parent_id=parent_id,
+                        created_at=_now())
+                .on_conflict_do_update(index_elements=[BrandSpaceRow.brand_id],
+                                       set_={"kind": kind, "name": name,
+                                             "parent_id": parent_id})
+            )
+
+    def space(self, space_id: str) -> dict | None:
+        with self.sf() as s:
+            row = s.get(BrandSpaceRow, space_id)
+            if row is None:
+                return None
+            return {"id": row.brand_id, "kind": row.kind, "name": row.name,
+                    "parent_id": row.parent_id}
+
+    def child_spaces(self, space_id: str) -> list[str]:
+        with self.sf() as s:
+            return list(s.scalars(select(BrandSpaceRow.brand_id)
+                                  .where(BrandSpaceRow.parent_id == space_id)).all())
+
+    @staticmethod
+    def _record_state(s: Session, space_id: str, source_type: str,
+                      source_ref: str) -> tuple[int, str] | None:
+        """(version, op) of the newest stored version of a record, or None."""
+        row = s.scalars(
+            select(RawInputRow).where(RawInputRow.brand_id == space_id,
+                                      RawInputRow.source_type == source_type,
+                                      RawInputRow.source_ref == source_ref)
+            .order_by(RawInputRow.created_at.desc()).limit(1)
+        ).first()
+        if row is None:
+            return None
+        rec = (row.meta or {}).get("record") or {}
+        return int(rec.get("version", 0)), str((row.meta or {}).get("op", "upsert"))
+
+    def record_state(self, space_id: str, source_type: str,
+                     source_ref: str) -> tuple[int, str] | None:
+        with self.sf() as s:
+            return self._record_state(s, space_id, source_type, source_ref)
+
+    def apply_record(self, space_id: str, *, source_type: str, source_ref: str, version: int,
+                     op: str, content: str, author: str, occurred_at: datetime | None,
+                     meta: dict, claims: list[NewClaim]) -> str:
+        """Store one record version and replace the record's accepted claims, in one
+        transaction, serialised per record. Returns "applied", "duplicate" or "stale".
+
+        Ordering is by version: an older version is stale; the same version is a duplicate,
+        except that a delete wins a tie with an upsert (a record is deleted at its last
+        version)."""
+        with self.sf.begin() as s:
+            s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": f"{space_id}|{source_ref}"})
+            state = self._record_state(s, space_id, source_type, source_ref)
+            if state is not None:
+                have, have_op = state
+                if version < have:
+                    return "stale"
+                if version == have:
+                    if op == have_op:
+                        return "duplicate"
+                    if op == "upsert":  # the record was already deleted at this version
+                        return "stale"
+            raw = RawInputRow(
+                id=uuid.uuid4(), brand_id=space_id, content=content, source_type=source_type,
+                author=author[:255], source_ref=source_ref, occurred_at=occurred_at,
+                meta=meta, created_at=_now(), processed_at=_now(),
+            )
+            s.add(raw)
+            s.flush()
+            old = s.scalars(
+                select(ClaimRow.id)
+                .join(ClaimEvidenceRow, ClaimEvidenceRow.claim_id == ClaimRow.id)
+                .join(RawInputRow, RawInputRow.id == ClaimEvidenceRow.raw_input_id)
+                .where(ClaimRow.brand_id == space_id, ClaimRow.status == "accepted",
+                       RawInputRow.source_type == source_type,
+                       RawInputRow.source_ref == source_ref)
+                .distinct()
+            ).all()
+            if old:
+                s.execute(update(ClaimRow).where(ClaimRow.id.in_(old))
+                          .values(status="superseded", updated_at=_now()))
+            for c in claims:
+                now = _now()
+                row = ClaimRow(
+                    id=uuid.uuid4(), brand_id=space_id, text=c.text, section=c.section,
+                    kind=c.kind, status=c.status, authority=c.authority,
+                    confidence=c.confidence, embedding=c.embedding,
+                    embed_model=self.embed_model if c.embedding is not None else None,
+                    created_at=now, updated_at=now,
+                )
+                s.add(row)
+                s.flush()
+                s.add(ClaimEvidenceRow(claim_id=row.id, raw_input_id=raw.id, excerpt=c.excerpt))
+        return "applied"
+
+    def supersede_space(self, space_id: str) -> int:
+        """Retire every accepted claim in a space (a brand removed from a business)."""
+        with self.sf.begin() as s:
+            res = s.execute(update(ClaimRow)
+                            .where(ClaimRow.brand_id == space_id,
+                                   ClaimRow.status == "accepted")
+                            .values(status="superseded", updated_at=_now()))
+            return res.rowcount or 0
+
+    def delete_spaces(self, space_ids: Sequence[str]) -> int:
+        """Remove spaces and everything stored in them. Not reversible."""
+        ids = list(space_ids)
+        if not ids:
+            return 0
+        with self.sf.begin() as s:
+            claim_ids = select(ClaimRow.id).where(ClaimRow.brand_id.in_(ids))
+            s.execute(delete(ProposalRow).where(ProposalRow.brand_id.in_(ids)))
+            s.execute(delete(ClaimEvidenceRow).where(ClaimEvidenceRow.claim_id.in_(claim_ids)))
+            s.execute(update(ClaimRow).where(ClaimRow.brand_id.in_(ids))
+                      .values(supersedes_id=None))
+            s.execute(delete(ClaimRow).where(ClaimRow.brand_id.in_(ids)))
+            s.execute(delete(RawInputRow).where(RawInputRow.brand_id.in_(ids)))
+            s.execute(delete(PersonRow).where(PersonRow.space_id.in_(ids)))
+            s.execute(delete(TeamEventRow).where(TeamEventRow.space_id.in_(ids)))
+            s.execute(update(BrandSpaceRow).where(BrandSpaceRow.brand_id.in_(ids))
+                      .values(parent_id=None))
+            res = s.execute(delete(BrandSpaceRow).where(BrandSpaceRow.brand_id.in_(ids)))
+            return res.rowcount or 0
+
+    def search_scope(self, space_ids: Sequence[str], query_vec: list[float], *,
+                     source_types: Sequence[str], k: int) -> list[tuple[Claim, dict]]:
+        """Accepted claims across spaces whose evidence comes from `source_types`, nearest
+        first, each with its source raw input (author, at, source_type, meta)."""
+        with self.sf() as s:
+            dist = ClaimRow.embedding.cosine_distance(query_vec)
+            # App-record and chat claims each have exactly one source raw input.
+            rows = s.execute(
+                select(ClaimRow, RawInputRow, dist.label("dist"))
+                .join(ClaimEvidenceRow, ClaimEvidenceRow.claim_id == ClaimRow.id)
+                .join(RawInputRow, RawInputRow.id == ClaimEvidenceRow.raw_input_id)
+                .where(ClaimRow.brand_id.in_(list(space_ids)),
+                       ClaimRow.status == "accepted",
+                       ClaimRow.embedding.is_not(None),
+                       RawInputRow.source_type.in_(list(source_types)),
+                       or_(RawInputRow.meta.is_(None),
+                           RawInputRow.meta["role"].astext.is_distinct_from("guest")))
+                .order_by(dist).limit(k)
+            ).all()
+            ev = self._evidence(s, [r.ClaimRow.id for r in rows])
+            out = []
+            for r in rows:
+                c = claim_from_row(r.ClaimRow, ev.get(r.ClaimRow.id, []))
+                c.score = 1.0 - float(r.dist)
+                raw = r.RawInputRow
+                out.append((c, {"author": raw.author, "at": raw.occurred_at or raw.created_at,
+                                "source_type": raw.source_type, "meta": raw.meta or {}}))
+            return out
