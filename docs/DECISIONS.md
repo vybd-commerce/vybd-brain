@@ -130,3 +130,12 @@ Choices not covered by the v0 spec (2026-11-01). Newest last.
 - Group messages are not classified: groups answer @mentions only.
 - No contract change for the bot: it already posts replies for `message` events.
 - Still missing: a way to undo a wrong save (`/forget`, next step).
+
+## 2026-12-31: The app's records come in as signed events (CONTRACT.md, draft)
+- The app keeps owning brand records and their approvals; the brain keeps a read-only copy as claims, for search and answers next to team chat. Neither reads the other's database.
+- Push, not pull: the app sends each approved version from an outbox. Idempotent by event id, ordered by record version, so retries and reordering are safe. A record's claims are replaced as a unit.
+- No LLM at ingest: records are already structured and approved, so only embeddings run. Authority `app_record`.
+- Only what every brand member may see is sent (no restricted or private knowledge, no product cost, no stock). That keeps v1 reads to one audience, `team`.
+- Same HMAC scheme as team events, separate secret (`MEMORY_SECRET`).
+- Models: OpenRouter `:free` for now, chosen by setting so a switch is a config change (Ashwin, 2026-12-31). Switch to a paid, no-retention model before outside businesses are linked.
+- Later, the brain (not the app) decides what in a record matters; v1 stores records as written.
