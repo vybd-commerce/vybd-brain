@@ -4,7 +4,7 @@ TL;DR: The brain is the memory of each business. The app (`vybd-commerce/vybd`) 
 
 The two services agree on this file and nothing else. Change it by PR, with a reviewer from each side. The JSON Schemas in `contract/json-schema/` are the source of truth for the bodies; the app keeps a copy and a contract test.
 
-Status: **draft**. Nothing below is built yet. See §9 for what has to be true before real business data is sent.
+Status: **draft**. Nothing below is built yet. Decided 2026-12-31: the app pushes; models are OpenRouter `:free` for now and swappable by setting (§9).
 
 ## 1. Who owns what
 
@@ -155,15 +155,17 @@ Non-2xx bodies are `{ "error": "<code>", "message": "…" }`: `unauthorized` (40
 - This is v1. Paths stay `/v1/memory/*`. Adding optional fields or new `record.type` values is not breaking: the brain answers `rejected` for a type it doesn't know, and the app ignores result fields it doesn't know.
 - Breaking changes get `/v2/memory/*`, and both run until the app has moved.
 
-## 9. Before real business data is sent
+## 9. Models and business data
 
-Real records are customers' business data. The brain may accept them only when:
-1. Its LLM and embedding providers are paid tiers with no training on inputs and no retention (not OpenRouter `:free`). The brain refuses `/v1/memory/*` with 404 while any provider is a `:free` model.
-2. `MEMORY_SECRET` is set on both sides and differs from `TEAM_BRAIN_SECRET`.
-3. Deleting a business in the app deletes its spaces in the brain (`DELETE /v1/memory/businesses/{business}`, which removes raw inputs, claims and embeddings, not only supersedes them).
+- Models are settings, not code: `LLM_MODEL` / `LLM_MODELS` and `EMBED_MODEL` pick them, through OpenRouter today (`brain.providers`, OpenAI-compatible). Changing the model needs no code change and no change on the app side. `ALLOW_PAID_MODELS=true` allows paid models.
+- v1 runs on OpenRouter `:free` models (decided 2026-12-31). Free models may log prompts or use them for training, so switch to a paid, no-retention model before outside businesses (not Vybd's own) are linked.
+- Changing the embedding model to one with a different size (`EMBED_DIM`) needs a migration and re-embedding every claim. Changing the chat model needs neither.
+- `MEMORY_SECRET` is set on both sides and differs from `TEAM_BRAIN_SECRET`.
+- Deleting a business in the app deletes its spaces in the brain (`DELETE /v1/memory/businesses/{business}`, which removes raw inputs, claims and embeddings, not only supersedes them).
 
 ## 10. Not in v1
 
+- **The brain decides what matters:** v1 stores records as written. Later the brain picks out what is important (links records to team chat, notices contradictions, ranks what to surface) with its curator.
 - **Brain → app proposals:** a fact or decision from team chat that should change a record becomes a pending change in the app's approvals. Needs a signed webhook from brain to app.
 - **Restricted reads:** per-claim visibility and roles, so owners and admins can ask about restricted knowledge.
 - **Files:** knowledge file contents beyond the text the app already extracted.

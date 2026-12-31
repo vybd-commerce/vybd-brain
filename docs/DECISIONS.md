@@ -137,4 +137,5 @@ Choices not covered by the v0 spec (2026-11-01). Newest last.
 - No LLM at ingest: records are already structured and approved, so only embeddings run. Authority `app_record`.
 - Only what every brand member may see is sent (no restricted or private knowledge, no product cost, no stock). That keeps v1 reads to one audience, `team`.
 - Same HMAC scheme as team events, separate secret (`MEMORY_SECRET`).
-- The rule in CLAUDE.md that models are `:free` only does not hold for `/v1/memory/*`: those routes stay off while any provider is `:free` (CONTRACT §9).
+- Models: OpenRouter `:free` for now, chosen by setting so a switch is a config change (Ashwin, 2026-12-31). Switch to a paid, no-retention model before outside businesses are linked.
+- Later, the brain (not the app) decides what in a record matters; v1 stores records as written.
