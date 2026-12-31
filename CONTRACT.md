@@ -4,7 +4,7 @@ TL;DR: The brain is the memory of each business. The app (`vybd-commerce/vybd`) 
 
 The two services agree on this file and nothing else. Change it by PR, with a reviewer from each side. The JSON Schemas in `contract/json-schema/` are the source of truth for the bodies; the app keeps a copy and a contract test.
 
-Status: **draft**. Nothing below is built yet. Decided 2026-12-31: the app pushes; models are OpenRouter `:free` for now and swappable by setting (§9).
+Status: **v1, brain side built** (`packages/server/src/server/routes/memory.py`). Decided 2026-12-31: the app pushes; models are OpenRouter `:free` for now and swappable by setting (§9).
 
 ## 1. Who owns what
 
@@ -87,12 +87,12 @@ Only what a teammate in the brand may see goes to the brain. The app never sends
 | `status` | Meaning | App does |
 | --- | --- | --- |
 | `applied` | Claims for this record now match this version | mark sent |
-| `duplicate` | This event id was already applied | mark sent |
+| `duplicate` | The brain already has this version of this record (a retry, or a backfill with a new event id) | mark sent |
 | `stale` | The brain already has a newer version of this record | mark sent |
 | `unknown_space` | Business or brand not linked (§2) | link, then resend |
 | `rejected` | Body didn't fit the schema for its type; `error` says why | log, don't retry |
 
-Any 5xx or timeout: retry the whole batch with backoff. Events are idempotent by `id`, and ordering is by `record.version`, so retries and out-of-order delivery are safe.
+Any 5xx or timeout: retry the whole batch with backoff. Ordering is by `record.version`, so retries and out-of-order delivery are safe. A delete carries the record's last version and wins a tie with an upsert of that version; a record that comes back (a belief turned on again) is a new, higher version.
 
 ### 4.4 Rules the brain keeps
 
@@ -108,7 +108,7 @@ Any 5xx or timeout: retry the whole batch with backoff. Events are idempotent by
 { "name": "Acme Candles", "brands": [ { "id": "<brand uuid>", "name": "Acme Home" } ] }
 ```
 
-Creates or renames the business space and each brand space. Brands left out are not removed; a removed brand is `DELETE /v1/memory/brands/{brand}`, which supersedes all its claims. 200 `{ "business": "<uuid>", "brands": ["<uuid>", …] }`.
+Creates or renames the business space and each brand space. A brand id already linked to another business, or an id used as a business, is 409 `conflict`. Brands left out are not removed; a removed brand is `DELETE /v1/memory/brands/{brand}`, which supersedes all its claims. 200 `{ "business": "<uuid>", "brands": ["<uuid>", …] }`.
 
 ## 6. Reading (app → brain)
 
@@ -148,7 +148,7 @@ The answer is written only from what the search returned. When nothing is known 
 
 ## 7. Errors
 
-Non-2xx bodies are `{ "error": "<code>", "message": "…" }`: `unauthorized` (401), `not_found` (404, feature off or unknown space on reads), `invalid` (400), `too_large` (413, more than 100 events or 1 MB), `unavailable` (503, retry).
+Non-2xx bodies are `{ "error": "<code>", "message": "…" }`: `unauthorized` (401), `not_found` (404, feature off or unknown space on reads), `invalid` (400), `conflict` (409), `too_large` (413, more than 100 events or 1 MB), `unavailable` (503, retry).
 
 ## 8. Versioning
 

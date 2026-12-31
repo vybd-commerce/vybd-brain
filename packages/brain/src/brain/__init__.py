@@ -16,6 +16,7 @@ from brain.types import (
     Proposal,
     ProposalAlreadyDecided,
     ProposalNotFound,
+    SpaceConflict,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "Proposal",
     "ProposalAlreadyDecided",
     "ProposalNotFound",
+    "SpaceConflict",
 ]

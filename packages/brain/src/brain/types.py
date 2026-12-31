@@ -123,3 +123,8 @@ class ProposalNotFound(BrainError):
 
 class ProposalAlreadyDecided(BrainError):
     pass
+
+
+class SpaceConflict(BrainError):
+    """A space id is already used differently (a business as a brand, or a brand of another
+    business)."""
