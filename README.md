@@ -5,6 +5,7 @@ The one brain behind [Vybd](https://www.vybd.ai): the memory layer for every bus
 It holds:
 - **Business memory:** facts, decisions and questions from the team's chat (the WhatsApp bot in `vybd-commerce/bots` posts to `/v1/team/events`; contract in [docs/TEAM_BRAIN.md](docs/TEAM_BRAIN.md)).
 - **Brand knowledge:** claims with evidence, the brief, retrieval, proposals.
+- **App records (draft, not built):** the app sends approved brief, beliefs, knowledge and products, and reads business memory back. Contract: [CONTRACT.md](CONTRACT.md).
 - **Research runs:** a founder (or their AI agent) completes a guided brand brief, then submits it for a budgeted, checkpointed run that returns a report and evidence-backed changes to the brief.
 - **Ontology** drafts for commerce and restaurants (`packages/brain/src/brain/ontology/`, not loaded yet).
 
