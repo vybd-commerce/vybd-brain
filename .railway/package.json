@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Railway IaC SDK for .railway/railway.ts (not part of the app)",
+  "devDependencies": { "railway": "3.26.0" }
+}
