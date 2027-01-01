@@ -12,3 +12,4 @@ dist/
 .vercel
 .env*
 *.private.md
+.railway/node_modules/
